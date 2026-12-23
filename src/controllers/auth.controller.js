@@ -1,70 +1,99 @@
 const bcrypt = require("bcrypt");
-const jwt = require("jsonwebtoken");
-const { findByEmail, createUser } = require("../models/user.model");
+const { z } = require("zod");
+const { findByEmail, findPublicById, createUser, toPublicUser } = require("../models/user.model");
+const { SESSION_COOKIE_NAME, sessionCookieOptions } = require("../session");
+
+const registerSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  email: z.string().trim().toLowerCase().pipe(z.email().max(255)),
+  password: z.string().min(8).max(128),
+});
+
+const loginSchema = z.object({
+  email: z.string().trim().toLowerCase().pipe(z.email()),
+  password: z.string().min(1),
+});
+
+function validationError(res, error) {
+  return res.status(400).json({
+    message: "Invalid input",
+    errors: error.issues.map((issue) => ({ field: issue.path.join("."), message: issue.message })),
+  });
+}
+
+// Start a fresh session for the user (new session id prevents session fixation)
+function startSession(req, userId) {
+  return new Promise((resolve, reject) => {
+    req.session.regenerate((regenerateError) => {
+      if (regenerateError) return reject(regenerateError);
+      req.session.userId = userId;
+      req.session.save((saveError) => (saveError ? reject(saveError) : resolve()));
+    });
+  });
+}
 
 const register = async (req, res) => {
-  const { email, password } = req.body;
+  const parsed = registerSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return validationError(res, parsed.error);
+  const { name, email, password } = parsed.data;
 
   try {
-    // Check if the user already exists
-    const existingUser = await findByEmail(email);
-    if (existingUser) {
-      return res.status(400).json({ message: "User already exists" });
+    if (await findByEmail(email)) {
+      return res.status(409).json({ message: "User already exists" });
     }
 
-    // Hash the password
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const passwordHash = await bcrypt.hash(password, 10);
+    const user = await createUser({ name, email, passwordHash });
 
-    // Create a new user
-    const newUser = await createUser({ email, password: hashedPassword });
-
-    res.status(201).json({ message: "User registered successfully", user: newUser });
+    await startSession(req, user.id);
+    return res.status(201).json({ message: "User registered successfully", user });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ message: "Internal server error" });
+    return res.status(500).json({ message: "Internal server error" });
   }
 };
 
 const login = async (req, res) => {
-  const { email, password } = req.body;
+  const parsed = loginSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return validationError(res, parsed.error);
+  const { email, password } = parsed.data;
 
   try {
-    // Find the user by email
     const user = await findByEmail(email);
-    if (!user) {
-      return res.status(400).json({ message: "Invalid email or password" });
-    }
-
-    // Compare the provided password with the hashed password
-    const isPasswordValid = await bcrypt.compare(password, user.password);
+    const isPasswordValid = user ? await bcrypt.compare(password, user.passwordHash) : false;
     if (!isPasswordValid) {
-      return res.status(400).json({ message: "Invalid email or password" });
+      return res.status(401).json({ message: "Invalid email or password" });
     }
 
-    // Generate a JWT token
-    const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET || "default-secret", {
-      expiresIn: "1h",
-    });
-
-    res.status(200).json({ message: "Login successful", token });
+    await startSession(req, user.id);
+    return res.status(200).json({ message: "Login successful", user: toPublicUser(user) });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ message: "Internal server error" });
+    return res.status(500).json({ message: "Internal server error" });
+  }
+};
+
+const me = async (req, res) => {
+  const userId = req.session?.userId;
+  if (!userId) return res.status(401).json({ message: "Not authenticated" });
+
+  try {
+    const user = await findPublicById(userId);
+    if (!user) return res.status(401).json({ message: "Not authenticated" });
+    return res.status(200).json({ user });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({ message: "Internal server error" });
   }
 };
 
 const logout = (req, res) => {
-  req.session.destroy((err) => {
-    if (err) {
-      return res.status(500).json({ message: "Logout failed" });
-    }
-    res.clearCookie("connect.sid"); // Clear the session cookie
-    res.status(200).json({ message: "Logout successful" });
+  req.session.destroy((destroyError) => {
+    if (destroyError) return res.status(500).json({ message: "Logout failed" });
+    // Must use the same attributes the cookie was set with, or the browser keeps it
+    res.clearCookie(SESSION_COOKIE_NAME, sessionCookieOptions);
+    return res.status(200).json({ message: "Logout successful" });
   });
-};  
-
-module.exports = {
-  register,
-  login,
-  logout
 };
+
+module.exports = { register, login, me, logout };

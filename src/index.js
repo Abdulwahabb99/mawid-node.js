@@ -1,6 +1,8 @@
 require('dotenv/config');
 const express = require('express');
 const cors = require('cors');
+const { sessionMiddleware } = require('./session');
+const authRoutes = require('./routes/auth.routes');
 
 const app = express();
 const port = process.env.PORT || 3000;
@@ -23,6 +25,14 @@ app.use(
     allowedHeaders: ['Content-Type', 'Authorization'],
   })
 );
+
+// Vercel sits behind a proxy; needed so Secure cookies are set over its HTTPS
+app.set('trust proxy', 1);
+
+app.use(express.json());
+app.use(sessionMiddleware);
+
+app.use('/auth', authRoutes);
 
 app.get('/', (req, res) => {
   res.send('Hello World!');

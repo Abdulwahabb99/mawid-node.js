@@ -1,20 +1,25 @@
-const prisma = require("@prisma/client");
+const prisma = require("../lib/prisma");
 
-async function findByEmail(email) {
-  return await prisma.user.findUnique({
-    where: {
-      email: email
-    }
+// Fields that are safe to send to the client (never the password hash)
+const publicUserFields = { id: true, name: true, email: true, createdAt: true };
+
+function findByEmail(email) {
+  return prisma.user.findUnique({ where: { email } });
+}
+
+function findPublicById(id) {
+  return prisma.user.findUnique({ where: { id }, select: publicUserFields });
+}
+
+function createUser({ name, email, passwordHash }) {
+  return prisma.user.create({
+    data: { name, email, passwordHash },
+    select: publicUserFields,
   });
 }
 
-async function createUser(userData) {
-  return await prisma.user.create({
-    data: userData
-  });
+function toPublicUser(user) {
+  return { id: user.id, name: user.name, email: user.email, createdAt: user.createdAt };
 }
 
-module.exports = {
-  findByEmail,
-  createUser
-};
+module.exports = { findByEmail, findPublicById, createUser, toPublicUser };
